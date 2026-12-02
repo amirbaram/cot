@@ -55,6 +55,13 @@ class SafeJSONProvider(DefaultJSONProvider):
 app.json = SafeJSONProvider(app)
 
 
+@app.after_request
+def add_no_cache_headers(resp):
+    if request.path.startswith("/api/"):
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return resp
+
+
 @app.route("/api/contracts")
 def api_contracts():
     return jsonify({"contracts": ce.CONTRACTS})
@@ -734,10 +741,23 @@ function selectMarket(sym) {
   loadContract(state.symbol, state.years);
 }
 
+let _loadController = null;
+let _loadSeq = 0;
+
 async function loadContract(symbol, years) {
+  const seq = ++_loadSeq;
+  if (_loadController) {
+    try { _loadController.abort(); } catch (_) {}
+  }
+  _loadController = new AbortController();
+  document.getElementById('verdictTitle').textContent = `Loading ${symbol}…`;
   try {
-    const res = await fetch(`/api/cot?symbol=${encodeURIComponent(symbol)}&years=${years}`);
+    const res = await fetch(
+      `/api/cot?symbol=${encodeURIComponent(symbol)}&years=${years}&_t=${Date.now()}`,
+      { cache: 'no-store', signal: _loadController.signal }
+    );
     const data = await res.json();
+    if (seq !== _loadSeq) return; // Ignore stale out-of-order response
     if (data.error) throw new Error(data.error);
     state.payload = data;
     state.hoverIdx = -1;
@@ -745,6 +765,8 @@ async function loadContract(symbol, years) {
     renderInterpretation(data.analysis);
     drawAllCharts();
   } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    if (seq !== _loadSeq) return;
     document.getElementById('verdictTitle').textContent = 'Error loading COT data';
     document.getElementById('verdictSummary').textContent = String(err.message || err);
   }
