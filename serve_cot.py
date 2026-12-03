@@ -597,8 +597,17 @@ table.radar-tbl tbody tr:hover { background: var(--hover); }
     </div>
 
     <aside class="interp-col">
+      <div class="card verdict-card" id="combinedCard" style="display:none;background:linear-gradient(180deg, rgba(245,158,11,0.08) 0%, var(--panel) 100%);border-color:rgba(245,158,11,0.38);">
+        <div class="verdict-top" style="margin-bottom:6px;">
+          <span class="section-lbl" style="margin:0;color:#fbbf24;">★ Combined Verdict (Legacy + TFF)</span>
+          <span class="bias-badge bias-neutral" id="combinedBadge">—</span>
+        </div>
+        <div class="verdict-title" id="combinedTitle" style="font-size:13.8px;margin-bottom:6px;">—</div>
+        <div class="verdict-summary" id="combinedSummary" style="font-size:12.2px;"></div>
+      </div>
+
       <div class="card verdict-card">
-        <div class="section-lbl" style="margin-bottom:8px;">What This Situation Points Towards</div>
+        <div class="section-lbl" style="margin-bottom:8px;">Legacy COT Situation</div>
         <div class="verdict-top">
           <span class="bias-badge bias-neutral" id="biasBadge">LOADING</span>
           <span class="conv-pill" id="convPill">Conviction: —</span>
@@ -900,6 +909,20 @@ function renderInterpretation(a) {
   setGauge('gCommVal', 'gCommDot', m.comm_cot_3y);
   setGauge('gLargeVal', 'gLargeDot', m.large_cot_3y);
   setGauge('gSmallVal', 'gSmallDot', m.small_cot_3y);
+
+  // Combined Verdict card (reconciles Legacy + TFF when both exist)
+  const combCard = document.getElementById('combinedCard');
+  const comb = a.combined;
+  if (comb) {
+    combCard.style.display = 'block';
+    const cb = document.getElementById('combinedBadge');
+    cb.className = `bias-badge bias-${comb.bias || 'neutral'}`;
+    cb.textContent = (comb.bias || 'neutral').toUpperCase();
+    document.getElementById('combinedTitle').textContent = comb.label || '';
+    document.getElementById('combinedSummary').textContent = comb.summary || '';
+  } else {
+    combCard.style.display = 'none';
+  }
 
   // Institutional (TFF) summary card
   const tffCard = document.getElementById('tffCard');

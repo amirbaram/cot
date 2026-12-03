@@ -517,6 +517,105 @@ def interpret_tff_alignment(df_tff: pd.DataFrame, meta: Dict[str, Any]) -> Optio
     }
 
 
+def synthesize_combined_verdict(
+    analysis: Dict[str, Any],
+    institutional: Optional[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """Reconcile Legacy COT + TFF Institutional into one unified, easy-to-read verdict."""
+    if not institutional:
+        return None
+
+    leg_bias = analysis.get("bias", "neutral")
+    inst_tone = institutional.get("tone", "neutral")
+    inst_headline = institutional.get("headline", "")
+    m = analysis.get("metrics", {})
+    small_3y = _safe_float(m.get("small_cot_3y"), 50.0)
+    chg_1w = _safe_float(m.get("large_chg_1w"), 0.0)
+
+    if "Basis-Trade" in inst_headline:
+        return {
+            "bias": "neutral",
+            "label": "BASIS-TRADE DISTORTED — TRUST PRICE ACTION",
+            "summary": (
+                "Legacy COT looks extreme, but TFF confirms it is largely a hedge-fund cash-futures basis "
+                "trade against long Asset Managers. Treat COT as neutral here and rely on yield/price structure."
+            ),
+        }
+
+    if leg_bias == "bullish" and inst_tone == "bullish":
+        return {
+            "bias": "bullish",
+            "label": "ALIGNED BULLISH (LEGACY + REAL MONEY AGREE)",
+            "summary": (
+                "Both Legacy COT and TFF Institutional positioning point bullish — strong, broad sponsorship "
+                "supporting the upside trend."
+            ),
+        }
+
+    if leg_bias in ("bearish", "caution") and inst_tone in ("bearish", "caution"):
+        return {
+            "bias": "bearish" if (leg_bias == "bearish" or inst_tone == "bearish") else "caution",
+            "label": "ALIGNED BEARISH / CROWDED RISK",
+            "summary": (
+                "Both Legacy COT and TFF Institutional positioning warn of distribution or stretched crowding. "
+                "Avoid chasing highs and tighten risk management."
+            ),
+        }
+
+    if leg_bias in ("bearish", "caution") and inst_tone == "bullish":
+        retail_note = f" and crowded retail ({small_3y:.0f}% 3Y)" if small_3y >= 80.0 else ""
+        turn_note = " Latest 1W spec flow just turned bullish (early stabilization)." if chg_1w > 0 else ""
+        return {
+            "bias": "caution",
+            "label": "MIXED — REAL MONEY BULLISH, SHORT-TERM CHOPPY",
+            "summary": (
+                f"Primary trend is still supported by Real-Money Asset Managers buying, while recent 4W "
+                f"fast-money selling{retail_note} creates short-term drag.{turn_note} "
+                f"Don't aggressively short against Real Money; wait for price confirmation before chasing."
+            ),
+        }
+
+    if leg_bias == "bullish" and inst_tone in ("bearish", "caution"):
+        return {
+            "bias": "caution",
+            "label": "MIXED — FAST-MONEY RALLY, REAL MONEY CAUTIOUS",
+            "summary": (
+                "Legacy 4W flows look constructive, but TFF shows the move is led by leveraged Hedge Funds "
+                "getting stretched while Real-Money Asset Managers stay cautious. Stay with the price trend, "
+                "but use tighter stops against sharp pullbacks."
+            ),
+        }
+
+    if leg_bias == "neutral" and inst_tone != "neutral":
+        return {
+            "bias": inst_tone,
+            "label": f"MILD {inst_tone.upper()} (DRIVEN BY TFF REAL MONEY)",
+            "summary": (
+                f"Legacy COT is balanced, so TFF institutional flows are the tiebreaker: "
+                f"{institutional['plain_english']}"
+            ),
+        }
+
+    if inst_tone == "neutral" and leg_bias != "neutral":
+        return {
+            "bias": leg_bias,
+            "label": f"MILD {leg_bias.upper()} (LEGACY SIGNAL, TFF BALANCED)",
+            "summary": (
+                "TFF institutional positioning is mid-range while Legacy COT leans directional. "
+                "Treat this as a moderate tailwind/headwind and confirm with price action."
+            ),
+        }
+
+    return {
+        "bias": "neutral",
+        "label": "NEUTRAL — PRICE ACTION IN CHARGE",
+        "summary": (
+            "Both Legacy COT and TFF Institutional positioning are balanced with no crowded extremes. "
+            "Let technical structure and macro catalysts lead."
+        ),
+    }
+
+
 def _rolling_cot_index(series: pd.Series, window: int) -> pd.Series:
     """Compute Larry Williams COT Index (0-100) over a rolling window of weeks."""
     min_p = max(12, window // 4)
@@ -1018,6 +1117,7 @@ def get_contract_payload(
                     })
 
     analysis["institutional"] = institutional
+    analysis["combined"] = synthesize_combined_verdict(analysis, institutional)
     if institutional:
         im = institutional["metrics"]
         analysis["drivers"].insert(0, {
