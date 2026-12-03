@@ -280,9 +280,9 @@ header {
 
 /* Main Layout */
 main {
-  flex: 1; display: flex; overflow: hidden; padding: 14px 16px; gap: 14px;
+  flex: 1; min-height: 0; display: flex; overflow: hidden; padding: 14px 16px; gap: 14px;
 }
-.view-pane { width: 100%; height: 100%; display: none; gap: 14px; }
+.view-pane { width: 100%; height: 100%; min-height: 0; display: none; gap: 14px; }
 .view-pane.active { display: flex; }
 
 /* Charts Column */
@@ -360,8 +360,13 @@ canvas { display: block; width: 100%; height: 100%; }
 /* Interpretation Column */
 .interp-col {
   flex: 0 0 385px; max-width: 420px; min-width: 320px;
+  min-height: 0; height: 100%;
   display: flex; flex-direction: column; gap: 12px;
-  overflow-y: auto; padding-right: 2px;
+  overflow-y: auto; padding-right: 4px; padding-bottom: 16px;
+}
+.interp-col > .card {
+  flex-shrink: 0;
+  overflow: visible;
 }
 .interp-col::-webkit-scrollbar { width: 6px; }
 .interp-col::-webkit-scrollbar-thumb { background: var(--border-bright); border-radius: 3px; }
