@@ -99,8 +99,15 @@ def api_radar():
 def api_refresh():
     try:
         df = ce.load_cot_data(force_refresh=True)
+        tff = ce.load_tff_data(force_refresh=True)
         latest_date = str(df["report_date"].max()) if not df.empty else None
-        return jsonify({"ok": True, "status": "reloaded", "rows": len(df), "latest_date": latest_date})
+        return jsonify({
+            "ok": True,
+            "status": "reloaded",
+            "rows": len(df),
+            "tff_rows": len(tff),
+            "latest_date": latest_date,
+        })
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500
 
@@ -480,7 +487,7 @@ table.radar-tbl tbody tr:hover { background: var(--hover); }
     <div class="brand">
       <span class="live-dot"></span>
       <span>COT Data</span>
-      <span class="port-pill">CFTC LEGACY</span>
+      <span class="port-pill">CFTC LEGACY · TFF</span>
     </div>
     <div class="view-tabs">
       <button class="view-tab active" data-view="chart">Chart &amp; Situation</button>
@@ -521,20 +528,24 @@ table.radar-tbl tbody tr:hover { background: var(--hover); }
       <div class="card chart-main-card">
         <div class="card-hdr">
           <div>
-            <div class="eyebrow">CFTC · COMMITMENT OF TRADERS (LEGACY FUTURES)</div>
+            <div class="eyebrow" id="chartEyebrow">CFTC · COMMITMENT OF TRADERS (LEGACY FUTURES)</div>
             <div class="chart-title">
               <span id="chartTitleName">S&amp;P 500 E-Mini — ES</span>
-              <span class="chart-sub">· Net Positioning</span>
+              <span class="chart-sub" id="chartSubTitle">· Net Positioning</span>
             </div>
           </div>
           <div class="range-toggles">
+            <div class="tf-group" id="reportModeGroup" style="display:none;margin-right:4px;">
+              <button class="tf-btn active" data-mode="legacy" style="font-family:Inter,sans-serif;font-size:11px;">Legacy</button>
+              <button class="tf-btn" data-mode="tff" style="font-family:Inter,sans-serif;font-size:11px;" title="Asset Managers (Real Money / NAAIM proxy) vs. Leveraged Hedge Funds">Institutional (TFF)</button>
+            </div>
             <span class="mono" id="weeksBadge" style="color:var(--dim)">52 weeks</span>
             <label><input type="checkbox" id="chk3yRange" checked/> 3yr range</label>
             <label><input type="checkbox" id="chk1yRange" checked/> 1yr range</label>
           </div>
         </div>
         <div class="legend-bar">
-          <div class="legend-items">
+          <div class="legend-items" id="legendLegacy">
             <div class="leg-pill" data-series="large">
               <span class="leg-swatch" style="background:var(--blue)"></span>
               <span>Large Specs</span>
@@ -549,6 +560,23 @@ table.radar-tbl tbody tr:hover { background: var(--hover); }
               <span class="leg-swatch" style="background:var(--gold)"></span>
               <span>Small Specs</span>
               <span id="legSmallVal" style="color:var(--gold)">—</span>
+            </div>
+          </div>
+          <div class="legend-items" id="legendTff" style="display:none;">
+            <div class="leg-pill" data-series="asset_mgr">
+              <span class="leg-swatch" style="background:#10b981"></span>
+              <span>Asset Managers (Real Money)</span>
+              <span id="legAmVal" style="color:#10b981">—</span>
+            </div>
+            <div class="leg-pill" data-series="lev_money">
+              <span class="leg-swatch" style="background:#a855f7"></span>
+              <span>Hedge Funds (Leveraged)</span>
+              <span id="legLmVal" style="color:#a855f7">—</span>
+            </div>
+            <div class="leg-pill" data-series="dealer">
+              <span class="leg-swatch" style="background:#60a5fa"></span>
+              <span>Dealers</span>
+              <span id="legDlVal" style="color:#60a5fa">—</span>
             </div>
           </div>
         </div>
@@ -580,6 +608,29 @@ table.radar-tbl tbody tr:hover { background: var(--hover); }
         <div class="watch-box" id="watchBox" style="display:none;">
           <strong>What to Watch / Confirmation</strong>
           <span id="watchText"></span>
+        </div>
+      </div>
+
+      <div class="card verdict-card" id="tffCard" style="display:none;border-color:rgba(16,185,129,0.28);">
+        <div class="verdict-top" style="margin-bottom:6px;">
+          <span class="section-lbl" style="margin:0;">Real Money vs. Hedge Funds (TFF)</span>
+          <span class="bias-badge bias-neutral" id="tffToneBadge">—</span>
+        </div>
+        <div class="verdict-title" id="tffHeadline" style="font-size:13.2px;margin-bottom:6px;">—</div>
+        <div class="verdict-summary" id="tffPlain" style="font-size:12px;margin-bottom:10px;"></div>
+        <div class="gauge-row" style="margin-bottom:8px;">
+          <div class="gauge-hdr" style="font-size:11.5px;">
+            <span>Asset Managers (Real Money / NAAIM Proxy)</span>
+            <span class="mono" id="gAmVal" style="color:#10b981">—</span>
+          </div>
+          <div class="gauge-track"><div class="gauge-fill" id="gAmDot" style="left:50%;background:#10b981"></div></div>
+        </div>
+        <div class="gauge-row">
+          <div class="gauge-hdr" style="font-size:11.5px;">
+            <span>Leveraged Funds (Hedge Funds / CTAs)</span>
+            <span class="mono" id="gLmVal" style="color:#a855f7">—</span>
+          </div>
+          <div class="gauge-track"><div class="gauge-fill" id="gLmDot" style="left:50%;background:#a855f7"></div></div>
         </div>
       </div>
 
@@ -667,11 +718,12 @@ const state = {
   contracts: [],
   symbol: 'ES',
   years: 1,
+  reportMode: 'legacy',
   payload: null,
   radar: [],
   radarGroup: 'ALL',
   radarBias: 'ALL',
-  show: { large: true, comm: true, small: true, r3y: true, r1y: true },
+  show: { large: true, comm: true, small: true, asset_mgr: true, lev_money: true, dealer: true, r3y: true, r1y: true },
   hoverIdx: -1,
 };
 
@@ -783,6 +835,23 @@ async function loadRadar() {
   }
 }
 
+function syncReportModeUI() {
+  const hasTff = Boolean(state.payload && state.payload.has_tff && state.payload.tff_series && state.payload.tff_series.length);
+  if (!hasTff && state.reportMode === 'tff') state.reportMode = 'legacy';
+  const grp = document.getElementById('reportModeGroup');
+  grp.style.display = hasTff ? 'flex' : 'none';
+  grp.querySelectorAll('.tf-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === state.reportMode));
+  const isTff = state.reportMode === 'tff' && hasTff;
+  document.getElementById('legendLegacy').style.display = isTff ? 'none' : 'flex';
+  document.getElementById('legendTff').style.display = isTff ? 'flex' : 'none';
+  document.getElementById('chartEyebrow').textContent = isTff
+    ? 'CFTC · TRADERS IN FINANCIAL FUTURES (TFF · INSTITUTIONAL)'
+    : 'CFTC · COMMITMENT OF TRADERS (LEGACY FUTURES)';
+  document.getElementById('chartSubTitle').textContent = isTff
+    ? '· Real Money vs. Hedge Funds'
+    : '· Net Positioning';
+}
+
 function renderHeaderMeta(data) {
   const c = data.contract;
   document.getElementById('marketBtnLabel').textContent = `${c.name} (${c.symbol})`;
@@ -796,6 +865,14 @@ function renderHeaderMeta(data) {
   document.getElementById('legCommVal').textContent = fmtSigned(m.comm_net);
   document.getElementById('legSmallVal').textContent = fmtSigned(m.small_net);
   document.getElementById('oiLatestLbl').textContent = `Total OI: ${(m.open_interest || 0).toLocaleString()} contracts`;
+
+  const inst = data.analysis.institutional;
+  if (inst && inst.metrics) {
+    document.getElementById('legAmVal').textContent = fmtSigned(inst.metrics.asset_mgr_net);
+    document.getElementById('legLmVal').textContent = fmtSigned(inst.metrics.lev_money_net);
+    document.getElementById('legDlVal').textContent = fmtSigned(inst.metrics.dealer_net);
+  }
+  syncReportModeUI();
 }
 
 function renderInterpretation(a) {
@@ -823,6 +900,22 @@ function renderInterpretation(a) {
   setGauge('gCommVal', 'gCommDot', m.comm_cot_3y);
   setGauge('gLargeVal', 'gLargeDot', m.large_cot_3y);
   setGauge('gSmallVal', 'gSmallDot', m.small_cot_3y);
+
+  // Institutional (TFF) summary card
+  const tffCard = document.getElementById('tffCard');
+  const inst = a.institutional;
+  if (inst && inst.metrics) {
+    tffCard.style.display = 'block';
+    const tb = document.getElementById('tffToneBadge');
+    tb.className = `bias-badge bias-${inst.tone || 'neutral'}`;
+    tb.textContent = (inst.tone || 'neutral').toUpperCase();
+    document.getElementById('tffHeadline').textContent = inst.headline || '';
+    document.getElementById('tffPlain').textContent = inst.plain_english || '';
+    setGauge('gAmVal', 'gAmDot', inst.metrics.asset_mgr_cot_3y);
+    setGauge('gLmVal', 'gLmDot', inst.metrics.lev_money_cot_3y);
+  } else {
+    tffCard.style.display = 'none';
+  }
 
   const dEl = document.getElementById('driversList');
   dEl.innerHTML = (a.drivers || []).map(d => `
@@ -884,10 +977,19 @@ function setupCanvas(canvas) {
 
 const PAD = { left: 62, right: 16, top: 14, bottom: 32 };
 
+function getActiveSeries() {
+  if (!state.payload) return [];
+  if (state.reportMode === 'tff' && state.payload.has_tff && state.payload.tff_series && state.payload.tff_series.length) {
+    return state.payload.tff_series;
+  }
+  return state.payload.series || [];
+}
+
 function drawAllCharts() {
-  if (!state.payload || !state.payload.series || !state.payload.series.length) return;
-  drawNetChart(state.payload.series);
-  drawOiChart(state.payload.series);
+  const series = getActiveSeries();
+  if (!series.length) return;
+  drawNetChart(series);
+  drawOiChart(series);
 }
 
 function drawNetChart(series) {
@@ -898,15 +1000,24 @@ function drawNetChart(series) {
   const plotW = w - PAD.left - PAD.right;
   const plotH = h - PAD.top - PAD.bottom;
   const n = series.length;
+  const isTff = state.reportMode === 'tff' && state.payload && state.payload.has_tff;
 
   // Compute Y min/max across active series + ranges
   let yMin = 0, yMax = 0;
   for (const r of series) {
-    if (state.show.large) { yMin = Math.min(yMin, r.large_net); yMax = Math.max(yMax, r.large_net); }
-    if (state.show.comm)  { yMin = Math.min(yMin, r.comm_net);  yMax = Math.max(yMax, r.comm_net); }
-    if (state.show.small) { yMin = Math.min(yMin, r.small_net); yMax = Math.max(yMax, r.small_net); }
-    if (state.show.r3y && state.show.large) { yMin = Math.min(yMin, r.large_min_3y); yMax = Math.max(yMax, r.large_max_3y); }
-    if (state.show.r1y && state.show.large) { yMin = Math.min(yMin, r.large_min_1y); yMax = Math.max(yMax, r.large_max_1y); }
+    if (isTff) {
+      if (state.show.asset_mgr) { yMin = Math.min(yMin, r.asset_mgr_net); yMax = Math.max(yMax, r.asset_mgr_net); }
+      if (state.show.lev_money) { yMin = Math.min(yMin, r.lev_money_net); yMax = Math.max(yMax, r.lev_money_net); }
+      if (state.show.dealer)    { yMin = Math.min(yMin, r.dealer_net);    yMax = Math.max(yMax, r.dealer_net); }
+      if (state.show.r3y && state.show.asset_mgr) { yMin = Math.min(yMin, r.asset_mgr_min_3y); yMax = Math.max(yMax, r.asset_mgr_max_3y); }
+      if (state.show.r1y && state.show.asset_mgr) { yMin = Math.min(yMin, r.asset_mgr_min_1y); yMax = Math.max(yMax, r.asset_mgr_max_1y); }
+    } else {
+      if (state.show.large) { yMin = Math.min(yMin, r.large_net); yMax = Math.max(yMax, r.large_net); }
+      if (state.show.comm)  { yMin = Math.min(yMin, r.comm_net);  yMax = Math.max(yMax, r.comm_net); }
+      if (state.show.small) { yMin = Math.min(yMin, r.small_net); yMax = Math.max(yMax, r.small_net); }
+      if (state.show.r3y && state.show.large) { yMin = Math.min(yMin, r.large_min_3y); yMax = Math.max(yMax, r.large_max_3y); }
+      if (state.show.r1y && state.show.large) { yMin = Math.min(yMin, r.large_min_1y); yMax = Math.max(yMax, r.large_max_1y); }
+    }
   }
   // Compute clean round Y-axis ticks (1, 2, 2.5, 5 x 10^n)
   const rawSpan = Math.max(1000, yMax - yMin);
@@ -951,8 +1062,13 @@ function drawNetChart(series) {
     ctx.fillStyle = fillStyle;
     ctx.fill();
   };
-  if (state.show.r3y && state.show.large) drawBand('large_min_3y', 'large_max_3y', 'rgba(96, 165, 250, 0.08)');
-  if (state.show.r1y && state.show.large) drawBand('large_min_1y', 'large_max_1y', 'rgba(96, 165, 250, 0.14)');
+  if (isTff) {
+    if (state.show.r3y && state.show.asset_mgr) drawBand('asset_mgr_min_3y', 'asset_mgr_max_3y', 'rgba(16, 185, 129, 0.08)');
+    if (state.show.r1y && state.show.asset_mgr) drawBand('asset_mgr_min_1y', 'asset_mgr_max_1y', 'rgba(16, 185, 129, 0.14)');
+  } else {
+    if (state.show.r3y && state.show.large) drawBand('large_min_3y', 'large_max_3y', 'rgba(96, 165, 250, 0.08)');
+    if (state.show.r1y && state.show.large) drawBand('large_min_1y', 'large_max_1y', 'rgba(96, 165, 250, 0.14)');
+  }
 
   // Zero line
   const zeroY = yToPx(0);
@@ -962,9 +1078,15 @@ function drawNetChart(series) {
 
   // Grouped bars
   const active = [];
-  if (state.show.large) active.push({ key: 'large_net', color: '#60a5fa' });
-  if (state.show.comm)  active.push({ key: 'comm_net',  color: '#f87171' });
-  if (state.show.small) active.push({ key: 'small_net', color: '#eab308' });
+  if (isTff) {
+    if (state.show.asset_mgr) active.push({ key: 'asset_mgr_net', color: '#10b981' });
+    if (state.show.lev_money) active.push({ key: 'lev_money_net', color: '#a855f7' });
+    if (state.show.dealer)    active.push({ key: 'dealer_net',    color: '#60a5fa' });
+  } else {
+    if (state.show.large) active.push({ key: 'large_net', color: '#60a5fa' });
+    if (state.show.comm)  active.push({ key: 'comm_net',  color: '#f87171' });
+    if (state.show.small) active.push({ key: 'small_net', color: '#eab308' });
+  }
 
   const groupW = Math.max(2, Math.min(18, xStep * 0.72));
   const barW = Math.max(1, groupW / Math.max(1, active.length));
@@ -1041,11 +1163,12 @@ function bindHover(canvasId) {
   const canvas = document.getElementById(canvasId);
   const tt = document.getElementById('cotTooltip');
   canvas.addEventListener('mousemove', e => {
-    if (!state.payload || !state.payload.series.length) return;
+    const series = getActiveSeries();
+    if (!series.length) return;
     const rect = canvas.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const plotW = rect.width - PAD.left - PAD.right;
-    const n = state.payload.series.length;
+    const n = series.length;
     const idx = Math.floor(((mx - PAD.left) / plotW) * n);
     if (idx < 0 || idx >= n) {
       if (state.hoverIdx !== -1) { state.hoverIdx = -1; drawAllCharts(); }
@@ -1056,8 +1179,17 @@ function bindHover(canvasId) {
       state.hoverIdx = idx;
       drawAllCharts();
     }
-    const r = state.payload.series[idx];
-    tt.innerHTML = `
+    const r = series[idx];
+    const isTff = state.reportMode === 'tff' && state.payload && state.payload.has_tff;
+    tt.innerHTML = isTff ? `
+      <div class="tt-date">${r.date} (TFF)</div>
+      <div class="tt-row"><span style="color:#10b981">Asset Mgrs</span><span>${fmtSigned(r.asset_mgr_net)} (${r.asset_mgr_cot_3y}%)</span></div>
+      <div class="tt-row" style="color:var(--dim);font-size:10.5px;"><span>  L / S</span><span>${r.asset_mgr_long.toLocaleString()} / ${r.asset_mgr_short.toLocaleString()}</span></div>
+      <div class="tt-row"><span style="color:#a855f7">Hedge Funds</span><span>${fmtSigned(r.lev_money_net)} (${r.lev_money_cot_3y}%)</span></div>
+      <div class="tt-row" style="color:var(--dim);font-size:10.5px;"><span>  L / S</span><span>${r.lev_money_long.toLocaleString()} / ${r.lev_money_short.toLocaleString()}</span></div>
+      <div class="tt-row"><span style="color:#60a5fa">Dealers</span><span>${fmtSigned(r.dealer_net)} (${r.dealer_cot_3y}%)</span></div>
+      <div class="tt-row" style="margin-top:5px;border-top:1px solid var(--border);padding-top:4px;"><span style="color:#4ade80">Open Interest</span><span>${r.open_interest.toLocaleString()}</span></div>
+    ` : `
       <div class="tt-date">${r.date}</div>
       <div class="tt-row"><span style="color:var(--blue)">Large Specs</span><span>${fmtSigned(r.large_net)} (${r.large_cot_3y}%)</span></div>
       <div class="tt-row" style="color:var(--dim);font-size:10.5px;"><span>  L / S</span><span>${r.large_long.toLocaleString()} / ${r.large_short.toLocaleString()}</span></div>
@@ -1099,12 +1231,21 @@ document.addEventListener('click', e => {
 });
 document.getElementById('marketSearch').addEventListener('input', e => renderMarketList(e.target.value));
 
-document.querySelectorAll('.tf-btn').forEach(btn => {
+document.querySelectorAll('#tfGroup .tf-btn').forEach(btn => {
   btn.addEventListener('click', () => {
-    document.querySelectorAll('.tf-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('#tfGroup .tf-btn').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
     state.years = Number(btn.dataset.years);
     loadContract(state.symbol, state.years);
+  });
+});
+
+document.querySelectorAll('#reportModeGroup .tf-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    state.reportMode = btn.dataset.mode;
+    state.hoverIdx = -1;
+    syncReportModeUI();
+    drawAllCharts();
   });
 });
 

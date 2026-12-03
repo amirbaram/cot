@@ -24,8 +24,11 @@ import requests
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data" / "cot"
 CACHE_PATH = DATA_DIR / "cot_legacy_futures.parquet"
+TFF_CACHE_PATH = DATA_DIR / "cot_tff_futures.parquet"
 
 CFTC_LEGACY_FUTURES_URL = "https://publicreporting.cftc.gov/resource/6dca-aqww.json"
+CFTC_TFF_FUTURES_URL = "https://publicreporting.cftc.gov/resource/gpe5-46if.json"
+TFF_GROUPS = {"INDICES", "RATES", "CURRENCIES", "CRYPTO"}
 
 # Curated catalog of liquid futures contracts verified against CFTC 6dca-aqww
 CONTRACTS: List[Dict[str, Any]] = [
@@ -88,7 +91,18 @@ CONTRACTS_BY_CODE: Dict[str, Dict[str, Any]] = {c["code"]: c for c in CONTRACTS}
 
 _CACHE_LOCK = threading.Lock()
 _DF_MEM: Optional[pd.DataFrame] = None
+_TFF_MEM: Optional[pd.DataFrame] = None
 _LAST_FETCH_TS: float = 0.0
+
+TFF_NUMERIC_COLS = [
+    "open_interest_all",
+    "dealer_positions_long_all",
+    "dealer_positions_short_all",
+    "asset_mgr_positions_long",
+    "asset_mgr_positions_short",
+    "lev_money_positions_long",
+    "lev_money_positions_short",
+]
 
 NUMERIC_COLS = [
     "open_interest_all",
@@ -172,7 +186,6 @@ def fetch_cftc_history(
 
     if not all_rows:
         return pd.DataFrame()
-
     df = pd.DataFrame(all_rows)
     df["report_date"] = pd.to_datetime(df["report_date_as_yyyy_mm_dd"]).dt.strftime("%Y-%m-%d")
     df["code"] = df["cftc_contract_market_code"].astype(str).str.strip()
@@ -233,6 +246,275 @@ def load_cot_data(force_refresh: bool = False, max_age_hours: float = 18.0) -> p
             raise
 
         return pd.DataFrame()
+
+
+def fetch_cftc_tff_history(
+    years: int = 6,
+    codes: Optional[List[str]] = None,
+    timeout: int = 30,
+) -> pd.DataFrame:
+    """Fetch Traders in Financial Futures (TFF, gpe5-46if) data for financial contracts."""
+    target_codes = codes or [c["code"] for c in CONTRACTS if c["group"] in TFF_GROUPS]
+    cutoff = (datetime.utcnow() - timedelta(days=int(years * 366))).strftime("%Y-%m-%d")
+
+    select_cols = ",".join([
+        "cftc_contract_market_code",
+        "market_and_exchange_names",
+        "report_date_as_yyyy_mm_dd",
+        *TFF_NUMERIC_COLS,
+    ])
+    code_list_sql = ",".join(f"'{c}'" for c in target_codes)
+    where_clause = (
+        f"cftc_contract_market_code in ({code_list_sql}) "
+        f"AND report_date_as_yyyy_mm_dd >= '{cutoff}T00:00:00.000'"
+    )
+
+    all_rows: List[Dict[str, Any]] = []
+    limit = 50000
+    offset = 0
+    while True:
+        params = {
+            "$select": select_cols,
+            "$where": where_clause,
+            "$order": "report_date_as_yyyy_mm_dd ASC",
+            "$limit": limit,
+            "$offset": offset,
+        }
+        resp = requests.get(CFTC_TFF_FUTURES_URL, params=params, timeout=timeout)
+        resp.raise_for_status()
+        batch = resp.json()
+        if not batch:
+            break
+        all_rows.extend(batch)
+        if len(batch) < limit:
+            break
+        offset += limit
+
+    if not all_rows:
+        return pd.DataFrame()
+
+    df = pd.DataFrame(all_rows)
+    df["report_date"] = pd.to_datetime(df["report_date_as_yyyy_mm_dd"]).dt.strftime("%Y-%m-%d")
+    df["code"] = df["cftc_contract_market_code"].astype(str).str.strip()
+
+    for col in TFF_NUMERIC_COLS:
+        if col not in df.columns:
+            df[col] = 0.0
+        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
+
+    df["asset_mgr_net"] = df["asset_mgr_positions_long"] - df["asset_mgr_positions_short"]
+    df["lev_money_net"] = df["lev_money_positions_long"] - df["lev_money_positions_short"]
+    df["dealer_net"] = df["dealer_positions_long_all"] - df["dealer_positions_short_all"]
+    df["open_interest"] = df["open_interest_all"]
+
+    df["symbol"] = df["code"].map(lambda c: CONTRACTS_BY_CODE.get(c, {}).get("symbol", c))
+    df["name"] = df["code"].map(lambda c: CONTRACTS_BY_CODE.get(c, {}).get("name", c))
+    df["group"] = df["code"].map(lambda c: CONTRACTS_BY_CODE.get(c, {}).get("group", "OTHER"))
+
+    df = df.drop_duplicates(subset=["code", "report_date"], keep="last")
+    df = df.sort_values(["code", "report_date"]).reset_index(drop=True)
+    return df
+
+
+def load_tff_data(force_refresh: bool = False, max_age_hours: float = 18.0) -> pd.DataFrame:
+    """Load TFF dataset from memory/Parquet cache, refreshing from CFTC if missing or stale."""
+    global _TFF_MEM
+    with _CACHE_LOCK:
+        if not force_refresh and _TFF_MEM is not None and not _TFF_MEM.empty:
+            return _TFF_MEM
+
+        if not force_refresh and TFF_CACHE_PATH.exists():
+            age_hours = (time.time() - TFF_CACHE_PATH.stat().st_mtime) / 3600.0
+            try:
+                cached = pd.read_parquet(TFF_CACHE_PATH)
+                if not cached.empty and age_hours < max_age_hours:
+                    _TFF_MEM = cached
+                    return _TFF_MEM
+            except Exception:
+                pass
+
+        try:
+            fresh = fetch_cftc_tff_history(years=6)
+            if not fresh.empty:
+                DATA_DIR.mkdir(parents=True, exist_ok=True)
+                fresh.to_parquet(TFF_CACHE_PATH, index=False)
+                _TFF_MEM = fresh
+                return _TFF_MEM
+        except Exception:
+            if TFF_CACHE_PATH.exists():
+                _TFF_MEM = pd.read_parquet(TFF_CACHE_PATH)
+                return _TFF_MEM
+            return pd.DataFrame()
+
+        return pd.DataFrame()
+
+
+def compute_tff_metrics(df_contract: pd.DataFrame) -> pd.DataFrame:
+    """Enrich a single financial contract's weekly TFF dataframe with COT indices, ranges & flows."""
+    d = df_contract.sort_values("report_date").copy().reset_index(drop=True)
+    if d.empty:
+        return d
+
+    oi_safe = d["open_interest"].replace(0.0, np.nan)
+    d["asset_mgr_pct_oi"] = (100.0 * d["asset_mgr_net"] / oi_safe).fillna(0.0)
+    d["lev_money_pct_oi"] = (100.0 * d["lev_money_net"] / oi_safe).fillna(0.0)
+    d["dealer_pct_oi"] = (100.0 * d["dealer_net"] / oi_safe).fillna(0.0)
+
+    for prefix in ("asset_mgr", "lev_money", "dealer"):
+        col = f"{prefix}_net"
+        d[f"{prefix}_cot_1y"] = _rolling_cot_index(d[col], 52)
+        d[f"{prefix}_cot_3y"] = _rolling_cot_index(d[col], 156)
+        d[f"{prefix}_chg_1w"] = d[col].diff(1).fillna(0.0)
+        d[f"{prefix}_chg_4w"] = d[col].diff(4).fillna(0.0)
+
+    d["asset_mgr_min_1y"] = d["asset_mgr_net"].rolling(52, min_periods=8).min()
+    d["asset_mgr_max_1y"] = d["asset_mgr_net"].rolling(52, min_periods=8).max()
+    d["asset_mgr_min_3y"] = d["asset_mgr_net"].rolling(156, min_periods=12).min()
+    d["asset_mgr_max_3y"] = d["asset_mgr_net"].rolling(156, min_periods=12).max()
+
+    d["lev_money_min_1y"] = d["lev_money_net"].rolling(52, min_periods=8).min()
+    d["lev_money_max_1y"] = d["lev_money_net"].rolling(52, min_periods=8).max()
+    d["lev_money_min_3y"] = d["lev_money_net"].rolling(156, min_periods=12).min()
+    d["lev_money_max_3y"] = d["lev_money_net"].rolling(156, min_periods=12).max()
+
+    return d
+
+
+def interpret_tff_alignment(df_tff: pd.DataFrame, meta: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Produce a plain-English Asset Managers (Real Money) vs. Leveraged Funds (Hedge Funds) read."""
+    if df_tff.empty:
+        return None
+
+    last = df_tff.iloc[-1]
+    name = meta.get("name", "")
+    is_rates = meta.get("group") == "RATES"
+    is_inverse_vol = bool(meta.get("is_inverse_vol", False))
+
+    am_net = _safe_float(last["asset_mgr_net"])
+    lm_net = _safe_float(last["lev_money_net"])
+    dl_net = _safe_float(last["dealer_net"])
+    oi = _safe_float(last["open_interest"])
+    am_3y = _safe_float(last["asset_mgr_cot_3y"], 50.0)
+    lm_3y = _safe_float(last["lev_money_cot_3y"], 50.0)
+    dl_3y = _safe_float(last["dealer_cot_3y"], 50.0)
+    am_1w = _safe_float(last["asset_mgr_chg_1w"])
+    lm_1w = _safe_float(last["lev_money_chg_1w"])
+    am_4w = _safe_float(last["asset_mgr_chg_4w"])
+    lm_4w = _safe_float(last["lev_money_chg_4w"])
+    am_pct = _safe_float(last["asset_mgr_pct_oi"])
+    lm_pct = _safe_float(last["lev_money_pct_oi"])
+
+    mat = max(1000.0, 0.01 * oi)
+
+    if is_inverse_vol:
+        if lm_3y <= 20.0:
+            headline = "Hedge Funds Heavily Short Volatility (Complacency)"
+            tone = "caution"
+            plain = (
+                f"Leveraged Funds (hedge funds) sit at the {lm_3y:.0f}th percentile ({_fmt_int(lm_net)} net) in VIX, "
+                f"heavily short volatility — meaning fast money is complacent and exposed to a sharp vol spike."
+            )
+        elif lm_3y >= 80.0:
+            headline = "Hedge Funds Unwound Short-Vol (Fear / Washout)"
+            tone = "bullish"
+            plain = (
+                f"Leveraged Funds have covered short-VIX trades ({lm_3y:.0f}% 3Y COT; {_fmt_int(lm_net)}), "
+                f"which typically marks late-stage equity stress and cleaner upside risk/reward."
+            )
+        else:
+            headline = "Balanced Institutional Volatility Positioning"
+            tone = "neutral"
+            plain = (
+                f"Asset Managers ({_fmt_int(am_net)}, {am_3y:.0f}% 3Y) and Hedge Funds ({_fmt_int(lm_net)}, {lm_3y:.0f}% 3Y) "
+                f"are both mid-range in VIX — no extreme institutional vol bet."
+            )
+    elif is_rates and am_net > 100000 and lm_net < -100000:
+        headline = "Classic Treasury Basis-Trade Split (Real Money Long vs. Hedge Funds Short)"
+        tone = "neutral"
+        plain = (
+            f"Asset Managers are heavily long ({_fmt_int(am_net)}, {am_3y:.0f}% 3Y) while Hedge Funds are deeply short "
+            f"({_fmt_int(lm_net)}, {lm_3y:.0f}% 3Y). In Treasury futures, this mirror split is largely cash-futures basis "
+            f"arbitrage (hedge funds long cash bonds / short futures) rather than pure directional bearishness."
+        )
+    elif am_3y >= 70.0 and lm_3y <= 30.0:
+        headline = "Real Money Bullish While Hedge Funds Are Short (Squeeze Fuel)"
+        tone = "bullish"
+        plain = (
+            f"Long-only Asset Managers (pension/mutual funds — the closest free proxy to NAAIM) are strongly positioned "
+            f"({_fmt_int(am_net)}, {am_3y:.0f}% 3Y), while Hedge Funds are heavily short/underweight ({_fmt_int(lm_net)}, {lm_3y:.0f}% 3Y). "
+            f"This explains why Legacy COT can look muted even when real institutional money is bullish — and creates upside squeeze fuel."
+        )
+    elif lm_3y >= 80.0 and am_3y <= 45.0:
+        headline = "Fast Money Stretched Bullish While Real Money Stays Cautious"
+        tone = "caution"
+        lm_phrase = (
+            f"crowded long ({lm_3y:.0f}% 3Y; {_fmt_int(lm_net)})"
+            if lm_net >= 0
+            else f"at a 3-year bullish extreme ({lm_3y:.0f}% 3Y; {_fmt_int(lm_net)}, least short in 3 years)"
+        )
+        plain = (
+            f"Hedge Funds are {lm_phrase}, but real-money Asset Managers are NOT "
+            f"confirming ({am_3y:.0f}% 3Y; {_fmt_int(am_net)}). Moves led by leveraged fast money without "
+            f"real-money sponsorship are more prone to sharp air-pocket pullbacks."
+        )
+    elif am_3y >= 80.0 and lm_3y >= 80.0:
+        headline = "Both Real Money & Hedge Funds Crowded Long (Max Bullish / Late-Cycle)"
+        tone = "bearish"
+        plain = (
+            f"Both Asset Managers ({am_3y:.0f}% 3Y) and Hedge Funds ({lm_3y:.0f}% 3Y) are stretched near 3-year highs in {name}. "
+            f"With both real money and fast money already all-in, incremental buying power is thin."
+        )
+    elif am_3y <= 25.0 and lm_3y <= 25.0:
+        headline = "Broad Institutional Washout (Both Real Money & Hedge Funds Light)"
+        tone = "bullish"
+        plain = (
+            f"Both Asset Managers ({am_3y:.0f}% 3Y) and Hedge Funds ({lm_3y:.0f}% 3Y) sit near 3-year lows in {name}. "
+            f"When both real money and fast money are washed out together, downside is usually exhausted."
+        )
+    elif am_4w >= mat and lm_4w >= mat:
+        headline = "Broad Institutional Buying (Real Money + Hedge Funds Aligned)"
+        tone = "bullish"
+        plain = (
+            f"Over the past 4 weeks, both Asset Managers ({_fmt_int(am_4w)}) and Hedge Funds ({_fmt_int(lm_4w)}) "
+            f"have been adding exposure together — strong, high-quality trend confirmation."
+        )
+    elif am_4w <= -mat and lm_4w <= -mat:
+        headline = "Broad Institutional De-Risking (Real Money + Hedge Funds Selling)"
+        tone = "bearish"
+        plain = (
+            f"Both Asset Managers ({_fmt_int(am_4w)}) and Hedge Funds ({_fmt_int(lm_4w)}) cut exposure over the last 4 weeks, "
+            f"pointing to synchronized institutional risk reduction."
+        )
+    else:
+        am_dir = "adding" if am_4w >= mat else ("trimming" if am_4w <= -mat else "holding steady")
+        lm_dir = "adding" if lm_4w >= mat else ("cutting" if lm_4w <= -mat else "flat")
+        headline = f"Asset Managers {am_dir.title()} · Hedge Funds {lm_dir.title()}"
+        tone = "bullish" if (am_net > 0 and am_4w >= mat) else ("bearish" if am_4w <= -mat else "neutral")
+        plain = (
+            f"Real-money Asset Managers are net {_fmt_int(am_net)} ({am_3y:.0f}% 3Y; 4W {_fmt_int(am_4w)}) while "
+            f"Hedge Funds are net {_fmt_int(lm_net)} ({lm_3y:.0f}% 3Y; 4W {_fmt_int(lm_4w)}). "
+            f"Neither institutional group is at a crowded extreme."
+        )
+
+    return {
+        "headline": headline,
+        "plain_english": plain,
+        "tone": tone,
+        "metrics": {
+            "asset_mgr_net": round(am_net),
+            "lev_money_net": round(lm_net),
+            "dealer_net": round(dl_net),
+            "asset_mgr_cot_3y": round(am_3y, 1),
+            "lev_money_cot_3y": round(lm_3y, 1),
+            "dealer_cot_3y": round(dl_3y, 1),
+            "asset_mgr_chg_1w": round(am_1w),
+            "lev_money_chg_1w": round(lm_1w),
+            "asset_mgr_chg_4w": round(am_4w),
+            "lev_money_chg_4w": round(lm_4w),
+            "asset_mgr_pct_oi": round(am_pct, 1),
+            "lev_money_pct_oi": round(lm_pct, 1),
+        },
+    }
 
 
 def _rolling_cot_index(series: pd.Series, window: int) -> pd.Series:
@@ -661,8 +943,9 @@ def get_contract_payload(
     symbol: str,
     years: int = 1,
     df_all: Optional[pd.DataFrame] = None,
+    df_tff_all: Optional[pd.DataFrame] = None,
 ) -> Dict[str, Any]:
-    """Return chart series + full situation interpretation for a given contract symbol."""
+    """Return chart series + full situation interpretation (Legacy + TFF Institutional) for a contract."""
     sym = symbol.upper().strip()
     meta = CONTRACTS_BY_SYMBOL.get(sym)
     if not meta:
@@ -702,12 +985,56 @@ def get_contract_payload(
             "small_cot_3y": round(_safe_float(row["small_cot_3y"], 50.0), 1),
         })
 
+    # Optional TFF Institutional layer (Asset Managers vs. Leveraged Funds vs. Dealers)
+    tff_records: List[Dict[str, Any]] = []
+    institutional: Optional[Dict[str, Any]] = None
+    if meta.get("group") in TFF_GROUPS:
+        tff_df = df_tff_all if df_tff_all is not None else (
+            pd.DataFrame() if df_all is not None else load_tff_data()
+        )
+        if not tff_df.empty:
+            tff_sub = tff_df[tff_df["code"] == meta["code"]].copy()
+            if not tff_sub.empty:
+                tff_enriched = compute_tff_metrics(tff_sub)
+                institutional = interpret_tff_alignment(tff_enriched, meta)
+                for _, row in tff_enriched.tail(weeks).iterrows():
+                    tff_records.append({
+                        "date": str(row["report_date"]),
+                        "asset_mgr_net": round(_safe_float(row["asset_mgr_net"])),
+                        "lev_money_net": round(_safe_float(row["lev_money_net"])),
+                        "dealer_net": round(_safe_float(row["dealer_net"])),
+                        "open_interest": round(_safe_float(row["open_interest"])),
+                        "asset_mgr_long": round(_safe_float(row["asset_mgr_positions_long"])),
+                        "asset_mgr_short": round(_safe_float(row["asset_mgr_positions_short"])),
+                        "lev_money_long": round(_safe_float(row["lev_money_positions_long"])),
+                        "lev_money_short": round(_safe_float(row["lev_money_positions_short"])),
+                        "asset_mgr_min_1y": round(_safe_float(row["asset_mgr_min_1y"])),
+                        "asset_mgr_max_1y": round(_safe_float(row["asset_mgr_max_1y"])),
+                        "asset_mgr_min_3y": round(_safe_float(row["asset_mgr_min_3y"])),
+                        "asset_mgr_max_3y": round(_safe_float(row["asset_mgr_max_3y"])),
+                        "asset_mgr_cot_3y": round(_safe_float(row["asset_mgr_cot_3y"], 50.0), 1),
+                        "lev_money_cot_3y": round(_safe_float(row["lev_money_cot_3y"], 50.0), 1),
+                        "dealer_cot_3y": round(_safe_float(row["dealer_cot_3y"], 50.0), 1),
+                    })
+
+    analysis["institutional"] = institutional
+    if institutional:
+        im = institutional["metrics"]
+        analysis["drivers"].insert(0, {
+            "title": f"Real Money vs. Hedge Funds (TFF): {institutional['headline']}",
+            "tag": f"AM {im['asset_mgr_cot_3y']:.0f}% · HF {im['lev_money_cot_3y']:.0f}%",
+            "tone": institutional["tone"],
+            "detail": institutional["plain_english"],
+        })
+
     return {
         "contract": meta,
         "years": years,
         "weeks": len(records),
         "latest_date": records[-1]["date"] if records else None,
         "series": records,
+        "has_tff": bool(tff_records),
+        "tff_series": tff_records,
         "analysis": analysis,
     }
 
