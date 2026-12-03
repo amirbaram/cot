@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import breadth_engine as be
 import cot_engine as ce
 
 PORT = int(os.environ.get("PORT", 8795))
@@ -92,6 +93,22 @@ def api_radar():
         return jsonify({"latest_date": latest_date, "count": len(rows), "markets": rows})
     except Exception as exc:
         return jsonify({"error": f"Failed to compute COT radar: {exc}"}), 500
+
+
+@app.route("/api/breadth")
+def api_breadth():
+    try:
+        return jsonify(be.load_breadth_data(force_recompute=False))
+    except Exception as exc:
+        return jsonify({"error": f"Failed to load breadth data: {exc}"}), 500
+
+
+@app.route("/api/breadth/recompute", methods=["POST"])
+def api_breadth_recompute():
+    try:
+        return jsonify(be.load_breadth_data(force_recompute=True))
+    except Exception as exc:
+        return jsonify({"error": f"Failed to recompute breadth: {exc}"}), 500
 
 
 @app.route("/api/refresh", methods=["POST"])
@@ -477,6 +494,65 @@ table.radar-tbl tbody tr:hover { background: var(--hover); }
 .num-pos { color: #34d399; }
 .num-neg { color: #f87171; }
 
+/* Market Breadth View */
+.breadth-wrap {
+  flex: 1; display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0;
+}
+.breadth-banner {
+  padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; flex-shrink: 0;
+}
+.breadth-banner-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+.breadth-evo-grid {
+  display: grid; grid-template-columns: repeat(4, minmax(150px, 1fr)); gap: 8px;
+}
+.evo-pill {
+  background: var(--panel-2); border: 1px solid var(--border);
+  border-radius: 7px; padding: 7px 10px;
+}
+.evo-lbl { font-size: 10.5px; color: var(--dim); text-transform: uppercase; letter-spacing: 0.05em; }
+.evo-val { font-family: 'JetBrains Mono', monospace; font-size: 13.5px; font-weight: 700; margin-top: 2px; }
+.evo-delta { font-family: 'JetBrains Mono', monospace; font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+
+.breadth-bars-row {
+  display: flex; align-items: center; justify-content: center; gap: 28px; flex-wrap: wrap;
+  padding: 6px 14px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; flex-shrink: 0;
+  font-family: 'JetBrains Mono', monospace; font-size: 11px;
+}
+.split-bar-item { display: flex; align-items: center; gap: 8px; }
+.split-bar-track {
+  width: 130px; height: 7px; border-radius: 4px; overflow: hidden; display: flex; background: #1c2433;
+}
+
+.breadth-table-card { flex: 1; min-height: 0; overflow: auto; }
+table.breadth-tbl {
+  width: 100%; border-collapse: collapse; font-family: 'JetBrains Mono', monospace; font-size: 11.5px;
+  text-align: center;
+}
+table.breadth-tbl thead th {
+  position: sticky; top: 0; z-index: 3; padding: 6px 6px; font-size: 10.5px; font-weight: 700;
+  border-right: 1px solid rgba(0,0,0,0.25); border-bottom: 1px solid var(--border);
+}
+table.breadth-tbl thead tr.grp-row th { top: 0; padding: 5px 6px; font-size: 11px; }
+table.breadth-tbl thead tr.sub-row th { top: 26px; font-size: 10px; line-height: 1.25; }
+.bh-yellow { background: #eab308; color: #0b0e14; }
+.bh-green  { background: #22c55e; color: #0b0e14; }
+.bh-purple { background: #a855f7; color: #ffffff; }
+.bh-blue   { background: #3b82f6; color: #ffffff; }
+
+table.breadth-tbl td {
+  padding: 6px 6px; border-bottom: 1px solid rgba(32, 40, 56, 0.75);
+  border-right: 1px solid rgba(32, 40, 56, 0.35); white-space: nowrap;
+}
+table.breadth-tbl tbody tr:hover td { filter: brightness(1.16); }
+.c-g3 { background: rgba(22, 163, 74, 0.85); color: #ffffff; font-weight: 700; }
+.c-g2 { background: rgba(21, 128, 61, 0.55); color: #dcfce7; font-weight: 600; }
+.c-g1 { background: rgba(21, 128, 61, 0.28); color: #bbf7d0; }
+.c-r3 { background: rgba(220, 38, 38, 0.85); color: #ffffff; font-weight: 700; }
+.c-r2 { background: rgba(185, 28, 28, 0.55); color: #fee2e2; font-weight: 600; }
+.c-r1 { background: rgba(153, 27, 27, 0.30); color: #fecaca; }
+
 @media (max-width: 1050px) {
   body { height: auto; overflow: auto; }
   .view-pane.active { flex-direction: column; }
@@ -497,6 +573,7 @@ table.radar-tbl tbody tr:hover { background: var(--hover); }
     <div class="view-tabs">
       <button class="view-tab active" data-view="chart">Chart &amp; Situation</button>
       <button class="view-tab" data-view="radar">Extremes Radar</button>
+      <button class="view-tab" data-view="breadth">Market Breadth</button>
     </div>
     <span class="date-pill" id="latestDatePill">Loading CFTC data…</span>
   </div>
@@ -718,6 +795,77 @@ table.radar-tbl tbody tr:hover { background: var(--hover); }
           </thead>
           <tbody id="radarBody">
             <tr><td colspan="8" style="text-align:center;color:var(--muted);padding:32px;">Loading all CFTC markets…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- VIEW 3: Stockbee Market Monitor Breadth -->
+  <section class="view-pane" id="viewBreadth">
+    <div class="breadth-wrap">
+      <div class="card breadth-banner">
+        <div class="breadth-banner-top">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <span class="section-lbl" style="margin:0;color:#fbbf24;">★ Evolving Breadth State</span>
+            <span class="bias-badge bias-neutral" id="breadthBiasBadge">LOADING</span>
+            <strong id="breadthRegimeTitle" style="font-size:14px;">Analyzing US market breadth…</strong>
+            <span class="mono" id="breadthDatePill" style="font-size:11px;color:var(--muted);"></span>
+          </div>
+          <button class="refresh-btn" id="recomputeBreadthBtn" title="Recompute breadth from local bars">↻ Recompute Breadth</button>
+        </div>
+        <div id="breadthSummaryText" style="font-size:12.4px;line-height:1.5;color:#cbd5e1;"></div>
+        <div class="breadth-evo-grid" id="breadthEvoGrid"></div>
+      </div>
+
+      <div class="breadth-bars-row" id="breadthBarsRow" style="display:none;">
+        <div class="split-bar-item">
+          <span style="color:#4ade80" id="advLbl">Advancing —</span>
+          <div class="split-bar-track">
+            <div id="advBar" style="background:#22c55e;width:50%;"></div>
+            <div id="decBar" style="background:#ef4444;width:50%;"></div>
+          </div>
+          <span style="color:#f87171" id="decLbl">Declining —</span>
+        </div>
+        <div class="split-bar-item">
+          <span style="color:#60a5fa" id="nhLbl">52W High —</span>
+          <div class="split-bar-track">
+            <div id="nhBar" style="background:#3b82f6;width:50%;"></div>
+            <div id="nlBar" style="background:#f59e0b;width:50%;"></div>
+          </div>
+          <span style="color:#fbbf24" id="nlLbl">52W Low —</span>
+        </div>
+      </div>
+
+      <div class="card breadth-table-card">
+        <table class="breadth-tbl">
+          <thead>
+            <tr class="grp-row">
+              <th class="bh-yellow" rowspan="2">Date</th>
+              <th class="bh-yellow" colspan="4">Primary Breadth Indicators</th>
+              <th class="bh-green" colspan="8">Secondary Breadth Indicators</th>
+              <th class="bh-purple" rowspan="2">10x ATR<br/>Ext.</th>
+              <th class="bh-blue" rowspan="2">&gt;50dma</th>
+              <th class="bh-yellow" rowspan="2">Stock<br/>Universe</th>
+              <th class="bh-yellow" rowspan="2" id="breadthBenchHdr">SPY</th>
+            </tr>
+            <tr class="sub-row">
+              <th class="bh-yellow">Up 4%+<br/>Today</th>
+              <th class="bh-yellow">Down 4%+<br/>Today</th>
+              <th class="bh-yellow">5 Day<br/>Ratio</th>
+              <th class="bh-yellow">10 Day<br/>Ratio</th>
+              <th class="bh-green">Up 25%+<br/>Quarter</th>
+              <th class="bh-green">Down 25%+<br/>Quarter</th>
+              <th class="bh-green">Up 25%+<br/>Month</th>
+              <th class="bh-green">Down 25%+<br/>Month</th>
+              <th class="bh-green">Up 50%+<br/>Month</th>
+              <th class="bh-green">Down 50%+<br/>Month</th>
+              <th class="bh-green">Up 13%+<br/>34 Days</th>
+              <th class="bh-green">Down 13%+<br/>34 Days</th>
+            </tr>
+          </thead>
+          <tbody id="breadthBody">
+            <tr><td colspan="17" style="padding:32px;color:var(--muted);">Loading Stockbee Market Monitor breadth…</td></tr>
           </tbody>
         </table>
       </div>
@@ -1288,13 +1436,122 @@ document.querySelectorAll('.leg-pill').forEach(pill => {
 document.getElementById('chk3yRange').addEventListener('change', e => { state.show.r3y = e.target.checked; drawAllCharts(); });
 document.getElementById('chk1yRange').addEventListener('change', e => { state.show.r1y = e.target.checked; drawAllCharts(); });
 
+async function loadBreadth(forceRecompute = false) {
+  try {
+    const url = forceRecompute ? '/api/breadth/recompute' : '/api/breadth';
+    const opts = forceRecompute ? { method: 'POST' } : {};
+    const res = await fetch(url, opts);
+    const data = await res.json();
+    if (data.error) throw new Error(data.error);
+    state.breadth = data;
+    renderBreadth(data);
+  } catch (err) {
+    document.getElementById('breadthBody').innerHTML =
+      `<tr><td colspan="17" style="color:var(--red);padding:24px;">${err}</td></tr>`;
+  }
+}
+
+function renderBreadth(data) {
+  const interp = data.interpretation || {};
+  const badge = document.getElementById('breadthBiasBadge');
+  badge.className = `bias-badge bias-${interp.bias || 'neutral'}`;
+  badge.textContent = (interp.bias || 'neutral').toUpperCase();
+  document.getElementById('breadthRegimeTitle').textContent = interp.regime || 'Market Breadth';
+  document.getElementById('breadthDatePill').textContent = data.latest_date ? `As of ${data.latest_date}` : '';
+  document.getElementById('breadthSummaryText').textContent = interp.summary || '';
+  document.getElementById('breadthBenchHdr').textContent = data.bench_label || 'SPY';
+
+  const evoEl = document.getElementById('breadthEvoGrid');
+  evoEl.innerHTML = (interp.evolution || []).map(e => `
+    <div class="evo-pill">
+      <div class="evo-lbl">${e.label}</div>
+      <div class="evo-val" style="color:${e.tone === 'bullish' ? '#34d399' : (e.tone === 'bearish' ? '#f87171' : (e.tone === 'caution' ? '#fbbf24' : '#f1f5f9'))}">${e.value}</div>
+      <div class="evo-delta">${e.delta}</div>
+    </div>
+  `).join('');
+
+  const rows = data.rows || [];
+  if (rows.length) {
+    const latest = rows[0];
+    const adTot = Math.max(1, (latest.advancing || 0) + (latest.declining || 0));
+    const advPct = (100 * (latest.advancing || 0) / adTot);
+    const decPct = 100 - advPct;
+    const hlTot = Math.max(1, (latest.new_high_52w || 0) + (latest.new_low_52w || 0));
+    const nhPct = (100 * (latest.new_high_52w || 0) / hlTot);
+    const nlPct = 100 - nhPct;
+    document.getElementById('breadthBarsRow').style.display = 'flex';
+    document.getElementById('advLbl').textContent = `Advancing ${advPct.toFixed(1)}% (${(latest.advancing||0).toLocaleString()})`;
+    document.getElementById('decLbl').textContent = `Declining ${decPct.toFixed(1)}% (${(latest.declining||0).toLocaleString()})`;
+    document.getElementById('advBar').style.width = `${advPct}%`;
+    document.getElementById('decBar').style.width = `${decPct}%`;
+    document.getElementById('nhLbl').textContent = `52W High ${nhPct.toFixed(1)}% (${(latest.new_high_52w||0).toLocaleString()})`;
+    document.getElementById('nlLbl').textContent = `52W Low ${nlPct.toFixed(1)}% (${(latest.new_low_52w||0).toLocaleString()})`;
+    document.getElementById('nhBar').style.width = `${nhPct}%`;
+    document.getElementById('nlBar').style.width = `${nlPct}%`;
+  }
+
+  const clsUp4 = v => v >= 700 ? 'c-g3' : (v >= 400 ? 'c-g2' : (v >= 280 ? 'c-g1' : ''));
+  const clsDn4 = v => v >= 700 ? 'c-r3' : (v >= 400 ? 'c-r2' : (v >= 280 ? 'c-r1' : ''));
+  const clsR5  = v => v >= 2.5 ? 'c-g3' : (v >= 1.5 ? 'c-g2' : (v >= 1.15 ? 'c-g1' : (v <= 0.5 ? 'c-r3' : (v <= 0.85 ? 'c-r2' : (v < 1.0 ? 'c-r1' : '')))));
+  const clsR10 = v => v >= 1.8 ? 'c-g3' : (v >= 1.25 ? 'c-g2' : (v >= 1.05 ? 'c-g1' : (v <= 0.65 ? 'c-r3' : (v <= 0.85 ? 'c-r2' : (v < 1.0 ? 'c-r1' : '')))));
+  const clsUpQ = (u, d) => u >= 450 ? 'c-g2' : (u > d * 1.4 ? 'c-g1' : '');
+  const clsDnQ = (d, u) => d >= 550 ? 'c-r3' : (d >= 380 ? 'c-r2' : (d > u * 1.5 ? 'c-r1' : ''));
+  const clsUpM = v => v >= 220 ? 'c-g2' : (v >= 150 ? 'c-g1' : '');
+  const clsDnM = v => v >= 350 ? 'c-r3' : (v >= 220 ? 'c-r2' : (v >= 150 ? 'c-r1' : ''));
+  const clsDn50 = v => v >= 30 ? 'c-r3' : (v >= 18 ? 'c-r1' : '');
+  const clsUp34 = (u, d) => u >= 800 ? 'c-g2' : (u > d * 1.2 ? 'c-g1' : '');
+  const clsDn34 = (d, u) => d >= 850 ? 'c-r3' : (d >= 600 ? 'c-r2' : (d > u * 1.2 ? 'c-r1' : ''));
+  const clsP50  = v => v >= 70 ? 'c-g2' : (v <= 30 ? 'c-r3' : (v <= 38 ? 'c-r1' : ''));
+
+  const body = document.getElementById('breadthBody');
+  if (!rows.length) {
+    body.innerHTML = `<tr><td colspan="17" style="padding:32px;color:var(--dim);">No breadth rows available.</td></tr>`;
+    return;
+  }
+  body.innerHTML = rows.map(r => `
+    <tr>
+      <td style="text-align:left;padding-left:10px;color:#e2e8f0;font-weight:600;">${r.date}</td>
+      <td class="${clsUp4(r.up_4pct)}">${r.up_4pct}</td>
+      <td class="${clsDn4(r.down_4pct)}">${r.down_4pct}</td>
+      <td class="${clsR5(r.ratio_5d)}">${Number(r.ratio_5d).toFixed(2)}</td>
+      <td class="${clsR10(r.ratio_10d)}">${Number(r.ratio_10d).toFixed(2)}</td>
+      <td class="${clsUpQ(r.up_25_q, r.down_25_q)}">${r.up_25_q}</td>
+      <td class="${clsDnQ(r.down_25_q, r.up_25_q)}">${r.down_25_q}</td>
+      <td class="${clsUpM(r.up_25_m)}">${r.up_25_m}</td>
+      <td class="${clsDnM(r.down_25_m)}">${r.down_25_m}</td>
+      <td>${r.up_50_m}</td>
+      <td class="${clsDn50(r.down_50_m)}">${r.down_50_m}</td>
+      <td class="${clsUp34(r.up_13_34d, r.down_13_34d)}">${r.up_13_34d}</td>
+      <td class="${clsDn34(r.down_13_34d, r.up_13_34d)}">${r.down_13_34d}</td>
+      <td>${r.ext_10x_atr}</td>
+      <td class="${clsP50(r.pct_above_50dma)}">${Number(r.pct_above_50dma).toFixed(1)}%</td>
+      <td style="color:var(--muted);">${(r.universe_size || 0).toLocaleString()}</td>
+      <td style="color:#e2e8f0;">${r.spx_close != null ? Number(r.spx_close).toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2}) : '—'}</td>
+    </tr>
+  `).join('');
+}
+
 function switchView(view) {
   document.querySelectorAll('.view-tab').forEach(t => t.classList.toggle('active', t.dataset.view === view));
   document.getElementById('viewChart').classList.toggle('active', view === 'chart');
   document.getElementById('viewRadar').classList.toggle('active', view === 'radar');
+  document.getElementById('viewBreadth').classList.toggle('active', view === 'breadth');
   if (view === 'chart') setTimeout(drawAllCharts, 20);
+  if (view === 'breadth' && !state.breadth) loadBreadth(false);
 }
 document.querySelectorAll('.view-tab').forEach(t => t.addEventListener('click', () => switchView(t.dataset.view)));
+
+document.getElementById('recomputeBreadthBtn').addEventListener('click', async () => {
+  const btn = document.getElementById('recomputeBreadthBtn');
+  btn.disabled = true;
+  btn.textContent = '↻ Computing…';
+  try {
+    await loadBreadth(true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '↻ Recompute Breadth';
+  }
+});
 
 document.querySelectorAll('#radarGroupFilters .f-pill').forEach(b => {
   b.addEventListener('click', () => {
